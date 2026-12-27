@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ChunkLab — RAG chunking visualiser &amp; retrieval test | Kush Jain</title>
+  <meta name="description" content="Zero-cost static visualiser for RAG chunking: fixed-size, sentence-aware, paragraph and sliding-window strategies, a visual chunk map with overlap highlighting, BM25 retrieval testing against labelled QA pairs, and side-by-side configuration comparison. No embeddings, no LLM, no API keys — everything runs in your browser.">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#controls-heading">Skip to chunking controls</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <div>
+        <p class="eyebrow">Portfolio demo · Kush Jain · Data Scientist, production GenAI</p>
+        <h1>Chunk<span class="accent">Lab</span></h1>
+        <p class="lede">
+          Chunking is the quiet decision that makes or breaks a RAG system.
+          Pick a strategy, size and overlap, see exactly where the boundaries
+          fall, then test whether retrieval can still find the answer — and
+          compare two configurations head-to-head before you commit.
+        </p>
+        <p class="badge" role="note">
+          Real BM25 retrieval · no embeddings, no LLM in the browser · token counts are chars/4 estimates
+        </p>
+      </div>
+      <nav class="header-links" aria-label="Project links">
+        <a href="https://github.com/KushRJ/chunklab">GitHub repository</a>
+        <a href="https://kushrj.github.io">Kush's portfolio</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap layout">
+    <!-- Controls -->
+    <aside class="panel" aria-labelledby="controls-heading">
+      <h2 id="controls-heading">Document &amp; chunking</h2>
+
+      <label for="doc-select">Bundled document (fictional)</label>
+      <select id="doc-select"></select>
+      <p class="muted small" id="doc-summary" role="status"></p>
+
+      <label for="doc-text">…or paste your own text</label>
+      <textarea id="doc-text" rows="8" spellcheck="false"
+        aria-describedby="doc-text-help"></textarea>
+      <p class="muted small" id="doc-text-help">
+        Editing this switches to your text. It is processed locally and never
+        uploaded — there is no server. Labelled QA pairs only exist for the
+        bundled documents.
+      </p>
+      <div class="preset-row">
+        <button type="button" class="btn" id="restore-doc">Restore bundled document</button>
+        <button type="button" class="btn" id="clear-doc">Clear text</button>
+      </div>
+
+      <hr>
+      <h3>Presets — failure modes included</h3>
+      <div class="preset-row" role="group" aria-label="Preset configurations" id="preset-row"></div>
+      <p class="muted small" id="preset-description">Pick a preset, or tune the controls below. Everything re-chunks instantly.</p>
+
+      <form id="config-form" novalidate>
+        <label for="strategy">Strategy</label>
+        <select id="strategy" name="strategy"></select>
+
+        <label for="size">Chunk size: <output id="size-out" for="size">600</output> chars
+          <span class="muted">(≈<output id="size-tokens-out" for="size">150</output> tokens, est.)</span></label>
+        <input type="range" id="size" name="size" min="100" max="3000" step="20" value="600">
+
+        <label for="overlap">Overlap: <output id="overlap-out" for="overlap">100</output> chars</label>
+        <input type="range" id="overlap" name="overlap" min="0" max="1000" step="10" value="100">
+
+        <label for="top-k">Retrieval top-k: <output id="top-k-out" for="top-k">3</output></label>
+        <input type="range" id="top-k" name="topK" min="1" max="8" step="1" value="3">
+
+        <p class="form-error" id="config-error" role="alert" hidden></p>
+      </form>
+
+      <hr>
+      <h3>Export current chunking</h3>
+      <div class="preset-row">
+        <button type="button" class="btn" id="export-chunks">Chunks JSON</button>
+      </div>
+      <p class="muted small">Chunks with character offsets, lengths and token estimates, generated locally as a download.</p>
+    </aside>
+
+    <div class="main-column">
+      <!-- Stats -->
+      <section class="panel" aria-labelledby="stats-heading">
+        <div class="panel-head">
+          <h2 id="stats-heading">Chunk statistics</h2>
+          <p class="muted small" id="stats-status" role="status"></p>
+        </div>
+        <div class="metric-grid" id="metric-grid">
+          <p class="empty-state">Loading bundled document…</p>
+        </div>
+        <p class="muted small">
+          Redundancy is the share of indexed text that is duplicated overlap.
+          Coverage is the share of the document inside at least one chunk.
+          Token figures are a rough chars/4 estimate, not a real tokeniser.
+        </p>
+      </section>
+
+      <!-- Visual chunk map -->
+      <section class="panel" aria-labelledby="map-heading">
+        <h2 id="map-heading">Visual chunk map</h2>
+        <p class="muted small">
+          The document with chunk boundaries. Colours alternate per chunk;
+          <span class="overlap-swatch" aria-hidden="true"></span> amber regions
+          are covered by two chunks (the overlap you pay to index twice).
+          Hover or focus a region to see which chunk(s) cover it.
+        </p>
+        <div class="chunk-map" id="chunk-map" tabindex="0" aria-label="Document text coloured by chunk"></div>
+        <p class="empty-state" id="map-empty" hidden>No text to map. Paste some text or restore a bundled document.</p>
+
+        <h3>Chunk list</h3>
+        <div class="table-scroll">
+          <table class="data-table" id="chunk-table">
+            <caption class="visually-hidden">Chunks with offsets, lengths and token estimates</caption>
+            <thead>
+              <tr>
+                <th scope="col">#</th><th scope="col">Chars</th><th scope="col">Length</th>
+                <th scope="col">Tokens (est.)</th><th scope="col">Preview</th>
+              </tr>
+            </thead>
+            <tbody id="chunk-body"></tbody>
+          </table>
+        </div>
+        <p class="empty-state" id="chunk-empty" hidden>No chunks — the document is empty.</p>
+      </section>
+
+      <!-- Retrieval test -->
+      <section class="panel" aria-labelledby="retrieval-heading">
+        <h2 id="retrieval-heading">Retrieval test (BM25)</h2>
+        <p class="muted small">
+          BM25 is lexical retrieval — it matches words, not meaning. There are
+          no embeddings and no LLM here; that honesty is the point: chunking
+          effects show up even before semantics enter the picture.
+        </p>
+        <form id="query-form" novalidate>
+          <label for="query">Query</label>
+          <div class="query-row">
+            <input type="text" id="query" name="query" autocomplete="off"
+              placeholder="e.g. How quickly must refrigerated goods reach the chill chamber?">
+            <button type="submit" class="btn btn-primary btn-inline">Search chunks</button>
+          </div>
+          <p class="form-error" id="query-error" role="alert" hidden></p>
+        </form>
+        <div id="query-results" aria-live="polite">
+          <p class="empty-state">Run a query to see the top-k chunks, their BM25 scores and matched terms.</p>
+        </div>
+
+        <h3>Labelled QA pairs</h3>
+        <p class="muted small" id="qa-summary" role="status"></p>
+        <div class="table-scroll">
+          <table class="data-table" id="qa-table">
+            <caption class="visually-hidden">Labelled questions, expected keywords and hit or miss at the current chunking</caption>
+            <thead>
+              <tr>
+                <th scope="col">Result</th><th scope="col">Question (click to try it)</th>
+                <th scope="col">Expected keywords</th><th scope="col">Top-1 score</th>
+              </tr>
+            </thead>
+            <tbody id="qa-body"></tbody>
+          </table>
+        </div>
+        <p class="empty-state" id="qa-empty" hidden>
+          No labelled QA pairs for pasted text — labels only exist for the bundled
+          fictional documents. The free-text query above still works.
+        </p>
+      </section>
+
+      <!-- Compare mode -->
+      <section class="panel" aria-labelledby="compare-heading">
+        <h2 id="compare-heading">Compare two configurations</h2>
+        <p class="muted small">
+          Same document, same labelled QA set, two chunkings. A winner is
+          declared per metric — but read hit-rate first: fewer chunks and
+          shorter chunks are cheaper, not automatically better, and raw BM25
+          scores are not strictly comparable across different chunkings.
+        </p>
+        <div class="compare-grid">
+          <fieldset class="compare-config" id="compare-a">
+            <legend>Config A</legend>
+          </fieldset>
+          <fieldset class="compare-config" id="compare-b">
+            <legend>Config B</legend>
+          </fieldset>
+        </div>
+        <div class="preset-row compare-actions">
+          <button type="button" class="btn btn-primary btn-inline" id="run-compare">Run comparison</button>
+          <button type="button" class="btn" id="export-compare-md" disabled>Export Markdown</button>
+          <button type="button" class="btn" id="export-compare-json" disabled>Export JSON</button>
+        </div>
+        <p class="form-error" id="compare-error" role="alert" hidden></p>
+        <div id="compare-results" aria-live="polite">
+          <p class="empty-state">Run a comparison to see the metrics table and per-metric winners.</p>
+        </div>
+      </section>
+
+      <!-- How it works -->
+      <section class="panel" aria-labelledby="how-heading">
+        <h2 id="how-heading">How it works — honestly</h2>
+        <ul class="how-list">
+          <li><strong>Four real strategies:</strong> fixed-size character slices (cuts mid-word), sentence-aware packing (never splits a sentence unless one sentence alone exceeds the size), paragraph packing (oversize paragraphs fall back to sentences, then hard splits), and a word-aligned sliding window.</li>
+          <li><strong>Offsets everywhere:</strong> every chunk knows its [start, end) character range, so coverage, redundancy and the overlap highlighting are computed exactly, not estimated.</li>
+          <li><strong>Retrieval is BM25 only.</strong> No embeddings, no LLM, no API keys. A QA "hit" means every expected keyword phrase appears in the top-k chunks — a retrieval-quality proxy, not an answer-quality score.</li>
+          <li><strong>Token counts are estimates</strong> (chars/4). A production system would use the embedding model's real tokeniser and size chunks in tokens, not characters.</li>
+          <li><strong>Privacy:</strong> everything runs client-side. No accounts, trackers, network calls or uploads; pasted text never leaves this tab. All bundled documents are fictional.</li>
+        </ul>
+        <p class="muted small">
+          In production this becomes token-based recursive splitting with
+          structure awareness (headings, tables), embedding retrieval with a
+          reranker, and hit-rate measured against a much larger labelled set —
+          see the README in the
+          <a href="https://github.com/KushRJ/chunklab">repository</a>.
+        </p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <p>
+        Built by Kush Jain — production GenAI: RAG SOP Q&amp;A, LLM ticket triage,
+        e-commerce chatbot.
+        <a href="https://github.com/KushRJ/chunklab">Source on GitHub</a> ·
+        <a href="https://kushrj.github.io">Portfolio</a> · MIT licensed.
+      </p>
+    </div>
+  </footer>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
